@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Visualizador de Planos 3D Interactivo</title>
+    <style>
+        body { margin: 0; font-family: sans-serif; display: flex; flex-direction: column; height: 100vh; }
+        #container3D {
+            width: 100%;
+            height: 75vh; /* Alto para la visualización */
+            display: block;
+        }
+        #controls {
+            padding: 15px;
+            background-color: #f8f8f8;
+            border-top: 1px solid #ccc;
+            overflow-y: auto;
+        }
+        .plane-input {
+            margin-bottom: 12px;
+            border: 1px solid #ddd;
+            padding: 10px;
+            border-radius: 6px;
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+        .plane-input label {
+            font-weight: bold;
+            margin-right: 15px;
+            min-width: 80px;
+        }
+        .plane-input input[type="number"] {
+            width: 50px;
+            padding: 5px;
+            margin: 0 5px;
+            border: 1px solid #bbb;
+            border-radius: 3px;
+        }
+        #drawButton {
+            padding: 10px 20px;
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            margin-top: 10px;
+            font-weight: bold;
+        }
+        #drawButton:hover {
+            background-color: #45a049;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body>
+
+    <div id="container3D"></div>
+
+    <div id="controls">
+        <h3>✏️ Introduce los Planos ($Ax + By + Cz + D = 0$)</h3>
+        <div id="planeInputs">
+            </div>
+        <button id="drawButton" onclick="updatePlanes()">Dibujar Planos y Sus Intersecciones</button>
+        <p>
+            **Instrucciones:** Usa el **ratón** para girar (botón izquierdo), desplazar (botón derecho/central) y hacer zoom (rueda).
+        </p>
+    </div>
+
+    <script>
+        // Configuración de Three.js
+        let scene, camera, renderer, controls;
+        const planeGroup = new THREE.Group(); 
+        const lineGroup = new THREE.Group(); 
+        const numPlanes = 3;
+        const planeColors = [0xff0000, 0x00ff00, 0x0000ff]; // Rojo, Verde, Azul
+        const lineColors = [0xffa500, 0x00ffff, 0xff00ff]; // Naranja, Cyan, Magenta para las líneas
+        const planeMeshes = [];
+
+        // Inicializar la escena 3D
+        function init() {
+            const container = document.getElementById('container3D');
+            const width = container.clientWidth;
+            const height = container.clientHeight;
+
+            // 1. Escena y Renderizador
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0xdddddd); 
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(width, height);
+            container.appendChild(renderer.domElement);
+
+            // 2. Cámara y Controles
+            camera = new THREE.PerspectiveCamera(75, width / height, 0.1, 1000);
+            camera.position.set(5, 5, 5); 
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true; 
+            controls.dampingFactor = 0.05;
+            controls.screenSpacePanning = true; // Permitir desplazamiento lateral (pan)
+
+            // 3. Luces y Ejes
+            scene.add(new THREE.AmbientLight(0x606060)); 
+            const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8); 
+            directionalLight.position.set(10, 10, 10).normalize();
+            scene.add(directionalLight);
+            scene.add(new THREE.AxesHelper(8)); // Ejes de coordenadas
+
+            scene.add(planeGroup);
+            scene.add(lineGroup);
+
+            generateInputs();
+            animate();
+        }
+
+        // Generar los campos de entrada de texto
+        function generateInputs() {
+            const inputContainer = document.getElementById('planeInputs');
+            for (let i = 0; i < numPlanes; i++) {
+                const colorHex = '#' + planeColors[i].toString(16).padStart(6, '0');
+                const div = document.createElement('div');
+                div.className = 'plane-input';
+                div.style.borderLeft = `8px solid ${colorHex}`;
+                div.innerHTML = `
+                    <label style="color: ${colorHex}">Plano ${i + 1}:</label>
+                    $A$: <input type="number" id="A${i}" value="${i === 0 ? 1 : i === 1 ? 0 : 0}" step="0.1">
+                    $B$: <input type="number" id="B${i}" value="${i === 0 ? 0 : i === 1 ? 1 : 0}" step="0.1">
+                    $C$: <input type="number" id="C${i}" value="${i === 0 ? 0 : i === 1 ? 0 : 1}" step="0.1">
+                    $D$: <input type="number" id="D${i}" value="${i === 0 ? 0 : i === 1 ? 0 : 0}" step="0.1">
+                `;
+                inputContainer.appendChild(div);
+                planeMeshes.push(null);
+            }
+            updatePlanes(); // Dibujar los planos iniciales
+        }
+
+        // Función para crear la geometría del plano a partir de la ecuación general
+        function createPlaneMesh(A, B, C, D, color) {
+            if (A === 0 && B === 0 && C === 0) return null;
+
+            const normal = new THREE.Vector3(A, B, C);
+            const geometry = new THREE.PlaneGeometry(15, 15, 1, 1); 
+            const material = new THREE.MeshPhongMaterial({
+                color: color,
+                side: THREE.DoubleSide,
+                transparent: true,
+                opacity: 0.5, 
+                specular: 0x111111,
+                shininess: 100
+            });
+
+            const mesh = new THREE.Mesh(geometry, material);
+
+            // Orientar el Mesh según el vector normal
+            const planeNormal = new THREE.Vector3(0, 0, 1);
+            const quaternion = new THREE.Quaternion().setFromUnitVectors(planeNormal, normal.clone().normalize());
+            mesh.applyQuaternion(quaternion);
+
+            // Trasladar el plano (distancia al origen)
+            const magnitudeSq = A*A + B*B + C*C;
+            if (magnitudeSq > 1e-6) {
+                 mesh.position.copy(normal).multiplyScalar(-D / magnitudeSq);
+            }
+
+            // Almacenar coeficientes
+            mesh.userData = { A: A, B: B, C: C, D: D, normal: normal.clone().normalize() };
+            return mesh;
+        }
+
+        /**
+         * Dibuja la línea de intersección entre dos planos
+         */
+        function drawIntersectionLine(p1, p2, color) {
+            const { A: A1, B: B1, C: C1, D: D1 } = p1.userData;
+            const { A: A2, B: B2, C: C2, D: D2 } = p2.userData;
+
+            // 1. Vector Director (Producto vectorial de normales)
+            const n1 = new THREE.Vector3(A1, B1, C1);
+            const n2 = new THREE.Vector3(A2, B2, C2);
+            const v = n1.cross(n2);
+            
+            if (v.lengthSq() < 1e-6) return; // Planos paralelos/coincidentes
+
+            // 2. Punto de la línea (Punto de Intersección)
+            let P0 = new THREE.Vector3();
+            
+            // Intento 1: z=0
+            let det = A1 * B2 - A2 * B1;
+            if (Math.abs(det) > 1e-6) {
+                P0.x = (-D1 * B2 + D2 * B1) / det;
+                P0.y = (-D2 * A1 + D1 * A2) / det;
+                P0.z = 0;
+            } else {
+                 // Intento 2: x=0
+                 det = B1 * C2 - B2 * C1; 
+                 if (Math.abs(det) > 1e-6) {
+                    P0.x = 0;
+                    P0.y = (-D1 * C2 + D2 * C1) / det;
+                    P0.z = (-D2 * B1 + D1 * B2) / det;
+                 } else {
+                    // Intento 3: y=0
+                    det = A1 * C2 - A2 * C1; 
+                    if (Math.abs(det) > 1e-6) {
+                        P0.y = 0;
+                        P0.x = (-D1 * C2 + D2 * C1) / det;
+                        P0.z = (-D2 * A1 + D1 * A2) / det;
+                    } else {
+                        return; // Caso de planos paralelos/coincidentes no detectado en el producto vectorial
+                    }
+                 }
+            }
+
+            // 3. Dibujar la línea
+            const t_max = 15; // Extensión visual
+            const P_start = P0.clone().add(v.clone().multiplyScalar(-t_max));
+            const P_end = P0.clone().add(v.clone().multiplyScalar(t_max));
+
+            const material = new THREE.LineBasicMaterial({ color: color, linewidth: 4 });
+            const geometry = new THREE.BufferGeometry().setFromPoints([P_start, P_end]);
+            const line = new THREE.Line(geometry, material);
+            lineGroup.add(line);
+        }
+
+        // Función principal para actualizar los planos y líneas
+        function updatePlanes() {
+            // Limpiar escena
+            planeMeshes.forEach(mesh => {
+                if (mesh) planeGroup.remove(mesh);
+            });
+            lineGroup.clear(); 
+            planeMeshes.length = 0; 
+
+            // 1. Crear y añadir los planos
+            const currentPlanes = [];
+            for (let i = 0; i < numPlanes; i++) {
+                // Leer valores de los inputs
+                const A = parseFloat(document.getElementById(`A${i}`).value || 0);
+                const B = parseFloat(document.getElementById(`B${i}`).value || 0);
+                const C = parseFloat(document.getElementById(`C${i}`).value || 0);
+                const D = parseFloat(document.getElementById(`D${i}`).value || 0);
+                const color = planeColors[i];
+
+                const mesh = createPlaneMesh(A, B, C, D, color);
+                if (mesh) {
+                    planeGroup.add(mesh);
+                    currentPlanes.push(mesh);
+                }
+                planeMeshes.push(mesh);
+            }
+
+            // 2. Dibujar las líneas de intersección entre cada par de planos
+            if (currentPlanes.length >= 2) {
+                // P1 y P2 (Rojo y Verde) -> Naranja
+                if (currentPlanes[0] && currentPlanes[1]) drawIntersectionLine(currentPlanes[0], currentPlanes[1], lineColors[0]);
+
+                if (currentPlanes.length >= 3) {
+                    // P1 y P3 (Rojo y Azul) -> Cyan
+                    if (currentPlanes[0] && currentPlanes[2]) drawIntersectionLine(currentPlanes[0], currentPlanes[2], lineColors[1]);
+                    // P2 y P3 (Verde y Azul) -> Magenta
+                    if (currentPlanes[1] && currentPlanes[2]) drawIntersectionLine(currentPlanes[1], currentPlanes[2], lineColors[2]);
+                }
+            }
+        }
+
+        // Bucle de animación (necesario para la rotación de OrbitControls)
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update(); 
+            renderer.render(scene, camera);
+        }
+
+        // Ajustar el renderizador al cambiar el tamaño de la ventana
+        window.addEventListener('resize', () => {
+            const container = document.getElementById('container3D');
+            const width = container.clientWidth;
+            const height = container.clientHeight;
+
+            camera.aspect = width / height;
+            camera.updateProjectionMatrix();
+            renderer.setSize(width, height);
+        });
+
+        // Iniciar la aplicación 3D
+        init();
+    </script>
+</body>
+</html>
